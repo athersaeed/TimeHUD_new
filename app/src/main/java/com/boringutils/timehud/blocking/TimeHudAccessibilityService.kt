@@ -1064,7 +1064,9 @@ private class BlockingOverlayController(
         return when (this) {
             AppLimitGraceStatus.NormalAvailable -> AppLimitGraceControls(
                 optionsMinutes = APP_LIMIT_GRACE_MINUTES,
-                onStartNormal = onStartNormalGrace
+                emergencyAvailable = true,
+                onStartNormal = onStartNormalGrace,
+                onStartEmergency = onStartEmergencyGrace
             )
             is AppLimitGraceStatus.Cooldown -> {
                 val nowMs = System.currentTimeMillis()

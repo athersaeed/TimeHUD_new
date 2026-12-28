@@ -161,8 +161,8 @@
     </plurals>
     <string name="app_limit_grace_cooldown_formatted">Normal grace is available again in about %1$s.</string>
     <string name="app_blocking_grace_cooldown_title">Grace cooldown</string>
-    <string name="app_blocking_grace_cooldown_description">Wait time after a grace period before normal grace is available again. Changes apply to future grace periods.</string>
-    <string name="app_blocking_grace_cooldown_description_with_recurring_emergency">Wait time after a grace period before normal grace is available again. A 3-minute emergency grace is available every 30 minutes during cooldown. Changes apply to future grace periods.</string>
+    <string name="app_blocking_grace_cooldown_description">Wait time after normal grace before it is available again. You can also use a 3-minute emergency grace instead of normal grace or during cooldown; normal grace waits at least 30 minutes after an emergency grace ends. Changes apply to future grace periods.</string>
+    <string name="app_blocking_grace_cooldown_description_with_recurring_emergency">Wait time after normal grace before it is available again. A 3-minute emergency grace is also available instead of normal grace and every 30 minutes during cooldown; normal grace waits at least 30 minutes after an emergency grace ends. Changes apply to future grace periods.</string>
     <string name="app_blocking_grace_cooldown_slider_description">Choose grace-period cooldown duration</string>
     <string name="app_blocking_grace_cooldown_min">30m</string>
     <string name="app_blocking_grace_cooldown_max">12h</string>

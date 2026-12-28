@@ -143,8 +143,9 @@
             <Button
                 android:id="@+id/btn_emergency_grace"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:minHeight="48dp"
                 android:backgroundTint="@color/graphite_surface_selected"
                 android:text="@string/app_limit_emergency_grace_start"
                 android:textAllCaps="false"

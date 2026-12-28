@@ -234,7 +234,17 @@ internal class ActiveOverlayContentController(
         if (startNormal != null && options.isNotEmpty()) {
             normalControls?.visibility = View.VISIBLE
             cooldownStatus?.visibility = View.GONE
-            emergencyButton?.visibility = View.GONE
+            val showEmergency = controls.emergencyAvailable && controls.onStartEmergency != null
+            emergencyButton?.apply {
+                visibility = if (showEmergency) View.VISIBLE else View.GONE
+                setOnClickListener(
+                    if (showEmergency) {
+                        View.OnClickListener { controls.onStartEmergency?.invoke() }
+                    } else {
+                        null
+                    }
+                )
+            }
             val selectedDuration = rootView.findViewById<TextView>(R.id.tv_grace_duration)
             val seekBar = rootView.findViewById<SeekBar>(R.id.seek_grace_duration)
             val startButton = rootView.findViewById<Button>(R.id.btn_start_grace)

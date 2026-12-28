@@ -2,6 +2,7 @@ package com.boringutils.timehud.blocking
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -227,10 +228,15 @@ class AppBlockingTest {
         )
         assertEquals(
             AppLimitGraceStatus.Cooldown(
-                endMs = afterNormalMs + 30 * 60_000L,
-                emergencyAvailable = false
+                endMs = afterNormalMs + 33 * 60_000L,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
             ),
             AppLimitGracePolicy.status(emergencyState, afterNormalMs + 3 * 60_000L)
+        )
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(emergencyState, afterNormalMs + 33 * 60_000L)
         )
     }
 
@@ -390,17 +396,26 @@ class AppBlockingTest {
 
         val emergency3State = AppLimitGracePolicy.startEmergency(emergency2State, nextEmergency2AtMs)
         val emergency3EndMs = nextEmergency2AtMs + 3 * 60_000L
+        val emergency3CooldownEndMs = emergency3EndMs + 30 * 60_000L
         assertEquals(
             AppLimitGraceStatus.Cooldown(
-                endMs = cooldownEndMs,
+                endMs = emergency3CooldownEndMs,
                 emergencyAvailable = false,
                 nextEmergencyAtMs = null
             ),
             AppLimitGracePolicy.status(emergency3State, emergency3EndMs)
         )
         assertEquals(
-            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGraceStatus.Cooldown(
+                endMs = emergency3CooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
             AppLimitGracePolicy.status(emergency3State, cooldownEndMs)
+        )
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(emergency3State, emergency3CooldownEndMs)
         )
     }
 
@@ -454,22 +469,23 @@ class AppBlockingTest {
 
         val endedEarlyAtMs = cooldownStartMs + 30_000L
         val endedState = AppLimitGracePolicy.endActiveGrace(emergencyState, endedEarlyAtMs)
+        val expectedCooldownEndMs = endedEarlyAtMs + 30 * 60_000L
         assertEquals(
             AppLimitGraceStatus.Cooldown(
-                endMs = cooldownEndMs,
+                endMs = expectedCooldownEndMs,
                 emergencyAvailable = false,
                 nextEmergencyAtMs = null
             ),
-            AppLimitGracePolicy.status(endedState, cooldownEndMs - 1L)
+            AppLimitGracePolicy.status(endedState, expectedCooldownEndMs - 1L)
         )
         assertEquals(
             AppLimitGraceStatus.NormalAvailable,
-            AppLimitGracePolicy.status(endedState, cooldownEndMs)
+            AppLimitGracePolicy.status(endedState, expectedCooldownEndMs)
         )
     }
 
     @Test
-    fun emergency_grace_started_near_end_of_cooldown_finishes_then_unlocks_normal_grace() {
+    fun emergency_grace_started_near_end_of_cooldown_enforces_30m_wait_before_normal_grace() {
         val nowMs = 7_000_000L
         val normalState = AppLimitGracePolicy.startNormal(
             usagePeriodStartMs = 0L,
@@ -482,14 +498,133 @@ class AppBlockingTest {
         val nearEndMs = cooldownEndMs - 60_000L
         val emergencyState = AppLimitGracePolicy.startEmergency(normalState, nearEndMs)
         val emergencyEndMs = nearEndMs + 3 * 60_000L
+        val emergencyCooldownEndMs = emergencyEndMs + 30 * 60_000L
 
         assertEquals(
             AppLimitGraceStatus.Active(AppLimitGraceKind.EMERGENCY, emergencyEndMs),
             AppLimitGracePolicy.status(emergencyState, cooldownEndMs)
         )
         assertEquals(
-            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGraceStatus.Cooldown(
+                endMs = emergencyCooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
             AppLimitGracePolicy.status(emergencyState, emergencyEndMs)
+        )
+        assertEquals(
+            AppLimitGraceStatus.Cooldown(
+                endMs = emergencyCooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
+            AppLimitGracePolicy.status(emergencyState, emergencyCooldownEndMs - 1L)
+        )
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(emergencyState, emergencyCooldownEndMs)
+        )
+    }
+
+    @Test
+    fun emergency_grace_can_be_used_when_normal_grace_is_available_and_waits_30m() {
+        val nowMs = 8_000_000L
+        val freshState = AppLimitGraceState(0L)
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(freshState, nowMs)
+        )
+
+        val emergencyState = AppLimitGracePolicy.startEmergency(freshState, nowMs)
+        val emergencyEndMs = nowMs + 3 * 60_000L
+        val cooldownEndMs = nowMs + 33 * 60_000L
+        assertEquals(
+            AppLimitGraceStatus.Active(AppLimitGraceKind.EMERGENCY, emergencyEndMs),
+            AppLimitGracePolicy.status(emergencyState, nowMs)
+        )
+        assertEquals(
+            AppLimitGraceStatus.Cooldown(
+                endMs = cooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
+            AppLimitGracePolicy.status(emergencyState, emergencyEndMs)
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            AppLimitGracePolicy.startEmergency(emergencyState, emergencyEndMs)
+        }
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(emergencyState, cooldownEndMs)
+        )
+
+        val nextNormalState = AppLimitGracePolicy.startNormal(
+            usagePeriodStartMs = 0L,
+            durationMinutes = 5,
+            nowMs = cooldownEndMs
+        )
+        assertEquals(
+            AppLimitGraceStatus.Active(AppLimitGraceKind.NORMAL, cooldownEndMs + 5 * 60_000L),
+            AppLimitGracePolicy.status(nextNormalState, cooldownEndMs)
+        )
+        val nextEmergencyState = AppLimitGracePolicy.startEmergency(emergencyState, cooldownEndMs)
+        assertEquals(
+            AppLimitGraceStatus.Active(AppLimitGraceKind.EMERGENCY, cooldownEndMs + 3 * 60_000L),
+            AppLimitGracePolicy.status(nextEmergencyState, cooldownEndMs)
+        )
+    }
+
+    @Test
+    fun ending_emergency_grace_early_from_normal_available_starts_30m_wait_from_end_time() {
+        val nowMs = 9_000_000L
+        val emergencyState = AppLimitGracePolicy.startEmergency(AppLimitGraceState(0L), nowMs)
+        val endedAtMs = nowMs + 60_000L
+        val endedState = AppLimitGracePolicy.endActiveGrace(emergencyState, endedAtMs)
+        val cooldownEndMs = endedAtMs + 30 * 60_000L
+
+        assertEquals(
+            AppLimitGraceStatus.Cooldown(
+                endMs = cooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
+            AppLimitGracePolicy.status(endedState, endedAtMs)
+        )
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(endedState, cooldownEndMs)
+        )
+    }
+
+    @Test
+    fun emergency_grace_after_long_cooldown_expires_waits_30m_instead_of_long_cooldown() {
+        val nowMs = 10_000_000L
+        val normalState = AppLimitGracePolicy.startNormal(
+            usagePeriodStartMs = 0L,
+            durationMinutes = 10,
+            nowMs = nowMs,
+            cooldownMinutes = 240
+        )
+        val cooldownEndMs = nowMs + 10 * 60_000L + 240 * 60_000L
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(normalState, cooldownEndMs)
+        )
+
+        val emergencyState = AppLimitGracePolicy.startEmergency(normalState, cooldownEndMs)
+        val emergencyEndMs = cooldownEndMs + 3 * 60_000L
+        val emergencyCooldownEndMs = cooldownEndMs + 33 * 60_000L
+        assertEquals(
+            AppLimitGraceStatus.Cooldown(
+                endMs = emergencyCooldownEndMs,
+                emergencyAvailable = false,
+                nextEmergencyAtMs = null
+            ),
+            AppLimitGracePolicy.status(emergencyState, emergencyEndMs)
+        )
+        assertEquals(
+            AppLimitGraceStatus.NormalAvailable,
+            AppLimitGracePolicy.status(emergencyState, emergencyCooldownEndMs)
         )
     }
 

@@ -94,21 +94,25 @@ internal object AppLimitGracePolicy {
             kind = AppLimitGraceKind.EMERGENCY,
             endMs = state.emergencyGraceEndMs
         )
-        state.cooldownEndMs > nowMs -> {
+        else -> {
             val nextEmergencyAvailableMs = when {
                 state.emergencyCooldownEndMs > 0L -> state.emergencyCooldownEndMs
                 state.emergencyGraceUsed -> state.cooldownEndMs
                 else -> 0L
             }
-            val emergencyAvailable = nextEmergencyAvailableMs <= nowMs
-            AppLimitGraceStatus.Cooldown(
-                endMs = state.cooldownEndMs,
-                emergencyAvailable = emergencyAvailable,
-                nextEmergencyAtMs = nextEmergencyAvailableMs
-                    .takeIf { !emergencyAvailable && it < state.cooldownEndMs }
-            )
+            val effectiveCooldownEndMs = maxOf(state.cooldownEndMs, nextEmergencyAvailableMs)
+            if (effectiveCooldownEndMs > nowMs) {
+                val emergencyAvailable = nextEmergencyAvailableMs <= nowMs
+                AppLimitGraceStatus.Cooldown(
+                    endMs = effectiveCooldownEndMs,
+                    emergencyAvailable = emergencyAvailable,
+                    nextEmergencyAtMs = nextEmergencyAvailableMs
+                        .takeIf { !emergencyAvailable && it < effectiveCooldownEndMs }
+                )
+            } else {
+                AppLimitGraceStatus.NormalAvailable
+            }
         }
-        else -> AppLimitGraceStatus.NormalAvailable
     }
 
     fun startNormal(
@@ -129,8 +133,9 @@ internal object AppLimitGracePolicy {
 
     fun startEmergency(state: AppLimitGraceState, nowMs: Long): AppLimitGraceState {
         val currentStatus = status(state, nowMs)
-        require(currentStatus is AppLimitGraceStatus.Cooldown)
-        require(currentStatus.emergencyAvailable)
+        val canStart = currentStatus == AppLimitGraceStatus.NormalAvailable ||
+            (currentStatus is AppLimitGraceStatus.Cooldown && currentStatus.emergencyAvailable)
+        require(canStart)
         val emergencyEndMs = nowMs + APP_LIMIT_EMERGENCY_GRACE_MINUTES * MINUTE_MS
         return state.copy(
             emergencyGraceEndMs = emergencyEndMs,
