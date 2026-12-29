@@ -1,0 +1,19 @@
+Start TimeHUD to display a small movable overlay that shows your current screen-time progress. When it is time to refocus, TimeHUD presents your goals so you can check them off without leaving your current app.
+
+Features:
+• Monitor daily screen time
+• Movable on-screen TimeHUD bubble
+• Short-term and long-term goal lists
+• Daily goal completion tracking
+• Optional calendar event import
+• Manual goal backup and restore
+• Automatic restart after reboot when previously enabled
+
+TimeHUD processes your goals, screen-time information, and optional calendar events locally on your device. Usage Access and display-over-other-apps permissions are required for the main TimeHUD experience. Calendar access is optional.
+
+AccessibilityService API (optional)
+TimeHUD uses Android's AccessibilityService API to enforce the app limits and usage restrictions you choose. It identifies the app and supported section currently visible, measures focused app use, and displays a blocking check-in when one of your rules applies. Closing a blocked check-in returns you to Android Home.
+
+To do this, the service processes visible app package names, window information, fixed navigation labels, view identifiers, editable-field state, focus, and on-screen position and size. When you enable supported browser section blocking, it also inspects the current browser address field to recognize Instagram or Facebook sections. This processing happens locally on your device. TimeHUD does not store or transmit message bodies, drafts, captions, usernames, browser addresses, or screen contents.
+
+Accessibility access is optional and requires your consent before you enable TimeHUD App Control in Android Accessibility settings. You can disable the service at any time in those settings. The screen-time HUD and goal check-ins can be used without accessibility access. The service does not stop background services or change your device settings.

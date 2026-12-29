@@ -1,7 +1,54 @@
 {
   "source": "/home/syedathersaeed/Downloads/Career/Hackathon/hack-to-the-future/TimeHUD_cloud",
-  "commit": "ad069f247483fdbbc43ee88094b1e0f93f5466f8",
+  "commit": "561747c601b841cd5ed5a04b6857cf6e64d513a8",
   "includes_uncommitted_changes": true,
-  "versionCode": 9,
-  "versionName": "1.7"
+  "versionCode": 11,
+  "versionName": "1.8",
+  "status": "resubmitted_listing_correction_pending_quick_checks_and_review",
+  "note": "Commit identifies the app source baseline. Release preparation changes version metadata and documentation. The signed candidate matches the previous signed bundle certificate. Confirm version code availability and upload certificate in Play Console before upload.",
+  "unsigned_bundle": "app/release/TimeHUD-v1.8-code11-unsigned.aab",
+  "unsigned_bundle_sha256": "9d2d48a273ce3156f35cb270b33edff4edc13d62ea507c6854538860c03096d8",
+  "verification": {
+    "unit_tests": 202,
+    "unit_test_failures": 0,
+    "lint_errors": 0,
+    "lint_warnings": 45,
+    "lint_hints": 1,
+    "debug_apk": "passed",
+    "android_test_apk": "passed",
+    "release_apk": "passed",
+    "release_bundle": "passed",
+    "bundletool_validation": "passed",
+    "bundle_manifest": {
+      "package": "com.boringutils.timehud",
+      "versionCode": 11,
+      "versionName": "1.8"
+    },
+    "signing": "verified_matches_previous_signed_bundle",
+    "device_testing": "not_run_no_device",
+    "play_upload": "accepted_version_11_1.8",
+    "previous_signed_bundle_certificate_sha256": "CE:FB:00:5C:EE:E9:7E:05:13:D9:20:B2:5F:D3:2D:0E:36:71:FF:37:46:0B:8B:0C:23:B8:1C:AE:2D:76:7F:7B"
+  },
+  "signed_bundle": "app/release/TimeHUD-v1.8-code11-signed.aab",
+  "signed_bundle_sha256": "f0f4d96f2471c1a56cb72c0268cb2cd5ba61cef77c894f7a0dac101a910b259c",
+  "play_submission": {
+    "track": "production",
+    "rollout_percent": 100,
+    "console_status": "Changes in review",
+    "quick_checks": "running; changes will be sent for review when checks complete successfully",
+    "managed_publishing": "off",
+    "submitted_at": "2026-11-28T06:30:58.450282-05:00",
+    "native_symbols_warning": "Native debug symbols not uploaded; nonblocking",
+    "published": false,
+    "resubmitted_at": "2026-11-30T10:16:21.781063-05:00",
+    "listing_correction": {
+      "rejection_date": "2026-11-30",
+      "reason": "Accessibility API policy: Missing description in Play Listing",
+      "changed": "English (United States) full description",
+      "source_file": "store-assets/play-store-full-description-en-US.txt",
+      "app_bundle_changed": false,
+      "declaration_demo_url": "https://www.youtube.com/watch?v=cEk08JFHkz0",
+      "declaration_changed": false
+    }
+  }
 }
