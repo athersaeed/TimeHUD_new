@@ -8,8 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.graphics.Matrix
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.RegionIterator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -220,6 +224,21 @@ class TimeHudAccessibilityService : AccessibilityService() {
         }
 
         val geometries = windows.mapNotNull(::windowGeometry)
+        val fullDisplayBounds = displayBounds()
+        val displayOverlayTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplayBounds,
+            windows = geometries.map { geometry ->
+                DisplayWindowSnapshot(
+                    bounds = geometry.bounds,
+                    occluderRects = geometry.occluderRects,
+                    isApplication = geometry.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                    isSystem = geometry.type == AccessibilityWindowInfo.TYPE_SYSTEM,
+                    isVolumePanel = geometry.isVolumePanel,
+                    isUnmappedBackgroundFrame = geometry.isUnmappedBackgroundFrame,
+                    isInPictureInPictureMode = geometry.isInPictureInPictureMode
+                )
+            }
+        )
         val focusedPackageOnScreen = findFocusedPackage(windows)
         // Underlying apps can retain their focused/active flags while the shade is open.
         val topInteractiveWindow = windows
@@ -260,6 +279,21 @@ class TimeHudAccessibilityService : AccessibilityService() {
             if (brickModeDecision == BlockDecision.Allow && rule == null && !inspectBrowser && !inspectFacebookBrowser) {
                 return@mapNotNull null
             }
+            val rootBounds = Rect().also(root::getBoundsInScreen).let { r ->
+                ScreenRect(r.left, r.top, r.right, r.bottom).takeIf { it.area > 0L }
+            }
+            val rootBoundsInWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Rect().also(root::getBoundsInWindow).let { r ->
+                    ScreenRect(r.left, r.top, r.right, r.bottom).takeIf { it.area > 0L }
+                }
+            } else {
+                null
+            }
+            val logicalWindowBounds = if (!displayOverlayTransform.isIdentity) {
+                displayOverlayTransform.toWindowManagerRect(geometry.bounds)
+            } else {
+                rootBoundsInWindow ?: rootBounds
+            }
             var instagramContentBounds: ScreenRect? = null
             var facebookHomeBounds: ScreenRect? = null
             val surface = if (rule != null && brickModeDecision == BlockDecision.Allow) {
@@ -267,7 +301,15 @@ class TimeHudAccessibilityService : AccessibilityService() {
                     root = root,
                     windowTitle = runCatching { window.title?.toString() }.getOrNull(),
                     packageName = packageName
-                ).copy(isCompactWindow = geometry.isCompact(resources.displayMetrics)).let { inspected ->
+                ).copy(
+                    isCompactWindow = WindowGeometryPolicy.isCompactWindow(
+                        windowBounds = geometry.bounds,
+                        rootBounds = logicalWindowBounds,
+                        displayWidth = fullDisplayBounds.width,
+                        displayHeight = fullDisplayBounds.height,
+                        isInPictureInPictureMode = geometry.isInPictureInPictureMode
+                    )
+                ).let { inspected ->
                     if (packageName == FACEBOOK_PACKAGE || packageName == FACEBOOK_LITE_PACKAGE) {
                         inspected.copy(facebookHomeFeedOpen = facebookHomeMemory.resolve(
                             windowId = geometry.id,
@@ -308,7 +350,9 @@ class TimeHudAccessibilityService : AccessibilityService() {
                     ?: AppSurface.OTHER,
                 facebookBrowserBounds = facebookBrowser?.contentBounds,
                 instagramContentBounds = instagramContentBounds,
-                facebookHomeBounds = facebookHomeBounds
+                facebookHomeBounds = facebookHomeBounds,
+                rootBounds = rootBounds,
+                rootBoundsInWindow = rootBoundsInWindow
             )
         }
 
@@ -383,23 +427,50 @@ class TimeHudAccessibilityService : AccessibilityService() {
             val decision = AppLimitGracePolicy.applyTo(combinedDecision, graceStatus)
             when (decision) {
                 BlockDecision.Allow -> null
-                is BlockDecision.Block -> BlockTarget(
-                    windowId = observed.geometry.id,
-                    bounds = if (appControlDecision == BlockDecision.Allow &&
-                        browserDecision is BlockDecision.Block
-                    ) browserBounds ?: return@mapNotNull null
-                    else if (observed.packageName == INSTAGRAM_PACKAGE &&
-                        (decision.reason == BlockReason.HOME_FEED || decision.reason == BlockReason.REELS)
-                    ) observed.instagramContentBounds?.intersection(observed.geometry.bounds)
-                        ?: observed.geometry.bounds
-                    else if (observed.packageName in setOf(FACEBOOK_PACKAGE, FACEBOOK_LITE_PACKAGE) &&
-                        decision.reason == BlockReason.HOME_FEED
-                    ) observed.facebookHomeBounds?.intersection(observed.geometry.bounds)
-                        ?: observed.geometry.bounds
-                    else observed.geometry.bounds,
-                    layer = observed.geometry.layer,
-                    reason = decision.reason
-                )
+                is BlockDecision.Block -> {
+                    val nodeToScreenTransform = WindowDisplayTransform.detect(
+                        rootBounds = observed.rootBounds,
+                        windowBounds = observed.geometry.bounds
+                    )
+                    val overlayTransform = if (!displayOverlayTransform.isIdentity) {
+                        displayOverlayTransform
+                    } else {
+                        WindowDisplayTransform.detectForWindow(
+                            displayBounds = fullDisplayBounds,
+                            rootBoundsInWindow = observed.rootBoundsInWindow,
+                            rootBoundsInScreen = observed.rootBounds,
+                            windowBounds = observed.geometry.bounds
+                        )
+                    }
+                    BlockTarget(
+                        windowId = observed.geometry.id,
+                        bounds = if (appControlDecision == BlockDecision.Allow &&
+                            browserDecision is BlockDecision.Block
+                        ) {
+                            val rawBounds = browserBounds ?: return@mapNotNull null
+                            nodeToScreenTransform.toScreenRect(rawBounds)
+                                ?.intersection(observed.geometry.bounds)
+                                ?: return@mapNotNull null
+                        } else if (observed.packageName == INSTAGRAM_PACKAGE &&
+                            (decision.reason == BlockReason.HOME_FEED || decision.reason == BlockReason.REELS)
+                        ) {
+                            observed.instagramContentBounds?.let {
+                                nodeToScreenTransform.toScreenRect(it)
+                                    ?.intersection(observed.geometry.bounds)
+                            } ?: observed.geometry.bounds
+                        } else if (observed.packageName in setOf(FACEBOOK_PACKAGE, FACEBOOK_LITE_PACKAGE) &&
+                            decision.reason == BlockReason.HOME_FEED
+                        ) {
+                            observed.facebookHomeBounds?.let {
+                                nodeToScreenTransform.toScreenRect(it)
+                                    ?.intersection(observed.geometry.bounds)
+                            } ?: observed.geometry.bounds
+                        } else observed.geometry.bounds,
+                        layer = observed.geometry.layer,
+                        reason = decision.reason,
+                        displayTransform = overlayTransform
+                    )
+                }
             }
         }
 
@@ -610,20 +681,81 @@ class TimeHudAccessibilityService : AccessibilityService() {
         window.getBoundsInScreen(rect)
         val bounds = ScreenRect(rect.left, rect.top, rect.right, rect.bottom)
         if (bounds.area <= 0L) return null
+        val occluderRects = windowRegionRects(window, bounds)
+        val systemRoot = if (window.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+            runCatching { window.root }.getOrNull()
+        } else {
+            null
+        }
+        val isOneHandWindow = systemRoot?.packageName?.toString() == ONE_HAND_PACKAGE
+        val isUnmappedBackgroundFrame =
+            !window.isFocused &&
+                !window.isActive &&
+                (window.type < 0 || isOneHandWindow)
+        val isPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            window.isInPictureInPictureMode
         return WindowGeometry(
             id = window.id,
             bounds = bounds,
+            occluderRects = occluderRects,
             layer = window.layer,
             type = window.type,
             isFocused = window.isFocused,
             isActive = window.isActive,
-            isVolumePanel = isVolumePanel(window)
+            isVolumePanel = isVolumePanel(systemRoot),
+            isUnmappedBackgroundFrame = isUnmappedBackgroundFrame,
+            isInPictureInPictureMode = isPip
         )
     }
 
-    private fun isVolumePanel(window: AccessibilityWindowInfo): Boolean {
-        if (window.type != AccessibilityWindowInfo.TYPE_SYSTEM) return false
-        val root = runCatching { window.root }.getOrNull() ?: return false
+    private fun displayBounds(): ScreenRect {
+        val windowManager = getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
+            val metricsBounds = windowManager.maximumWindowMetrics.bounds
+            if (metricsBounds.width() > 0 && metricsBounds.height() > 0) {
+                return ScreenRect(
+                    left = metricsBounds.left,
+                    top = metricsBounds.top,
+                    right = metricsBounds.right,
+                    bottom = metricsBounds.bottom
+                )
+            }
+        }
+        return legacyRealDisplayBounds(windowManager)
+            ?: ScreenRect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyRealDisplayBounds(windowManager: WindowManager?): ScreenRect? {
+        val size = Point()
+        windowManager?.defaultDisplay?.getRealSize(size) ?: return null
+        if (size.x <= 0 || size.y <= 0) return null
+        return ScreenRect(0, 0, size.x, size.y)
+    }
+
+    private fun windowRegionRects(
+        window: AccessibilityWindowInfo,
+        fallbackBounds: ScreenRect
+    ): List<ScreenRect> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return listOf(fallbackBounds)
+        val region = Region()
+        val ok = runCatching {
+            window.getRegionInScreen(region)
+            true
+        }.getOrDefault(false)
+        if (!ok || region.isEmpty) return listOf(fallbackBounds)
+        val rects = mutableListOf<ScreenRect>()
+        val iterator = RegionIterator(region)
+        val part = Rect()
+        while (iterator.next(part)) {
+            val rect = ScreenRect(part.left, part.top, part.right, part.bottom)
+            if (rect.area > 0L) rects += rect
+        }
+        return if (rects.isNotEmpty()) rects else listOf(fallbackBounds)
+    }
+
+    private fun isVolumePanel(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
         val nodes = ArrayDeque<AccessibilityNodeInfo>()
         nodes.add(root)
         var visited = 0
@@ -648,26 +780,22 @@ class TimeHudAccessibilityService : AccessibilityService() {
         const val MAX_LIMIT_TIMER_DELAY_MS = 30_000L
         const val BRICK_CATALOG_REFRESH_MS = 60_000L
         const val MAX_VOLUME_WINDOW_NODES = 80
+        const val ONE_HAND_PACKAGE = "com.sec.android.easyonehand"
     }
 }
 
 private data class WindowGeometry(
     val id: Int,
     val bounds: ScreenRect,
+    val occluderRects: List<ScreenRect> = listOf(bounds),
     val layer: Int,
     val type: Int,
     val isFocused: Boolean,
     val isActive: Boolean,
-    val isVolumePanel: Boolean
-) {
-    fun isCompact(displayMetrics: android.util.DisplayMetrics): Boolean =
-        bounds.width < displayMetrics.widthPixels * COMPACT_WINDOW_RATIO &&
-            bounds.height < displayMetrics.heightPixels * COMPACT_WINDOW_RATIO
-
-    private companion object {
-        const val COMPACT_WINDOW_RATIO = 0.85f
-    }
-}
+    val isVolumePanel: Boolean,
+    val isUnmappedBackgroundFrame: Boolean = false,
+    val isInPictureInPictureMode: Boolean = false
+)
 
 private data class ObservedAppWindow(
     val geometry: WindowGeometry,
@@ -680,14 +808,17 @@ private data class ObservedAppWindow(
     val facebookBrowserSurface: AppSurface = AppSurface.OTHER,
     val facebookBrowserBounds: ScreenRect? = null,
     val instagramContentBounds: ScreenRect? = null,
-    val facebookHomeBounds: ScreenRect? = null
+    val facebookHomeBounds: ScreenRect? = null,
+    val rootBounds: ScreenRect? = null,
+    val rootBoundsInWindow: ScreenRect? = null
 )
 
 private data class BlockTarget(
     val windowId: Int,
     val bounds: ScreenRect,
     val layer: Int,
-    val reason: BlockReason
+    val reason: BlockReason,
+    val displayTransform: WindowDisplayTransform = WindowDisplayTransform.IDENTITY
 )
 
 internal object AppWindowInspector {
@@ -951,15 +1082,20 @@ private class BlockingOverlayController(
                         targetBounds = target.bounds,
                         occluderBounds = window.bounds,
                         isVolumePanel = window.isVolumePanel,
+                        isUnmappedBackgroundFrame = window.isUnmappedBackgroundFrame,
                     )
                 }
-                .map { it.bounds }
+                .flatMap { it.occluderRects.asSequence() }
                 .toList()
             val visibleRects = VisibleRegionCalculator.calculate(target.bounds, occluders)
                 .filter { it.width >= MIN_OVERLAY_EDGE_PX && it.height >= MIN_OVERLAY_EDGE_PX }
+            val layoutRects = visibleRects
+                .mapNotNull { target.displayTransform.toWindowManagerRect(it) }
+                .filter { it.width >= MIN_OVERLAY_EDGE_PX && it.height >= MIN_OVERLAY_EDGE_PX }
+            val layoutTarget = target.displayTransform.toWindowManagerRect(target.bounds) ?: target.bounds
             val orderedRects = BlockingControlsPlacement.order(
-                target = target.bounds,
-                visibleRects = visibleRects,
+                target = layoutTarget,
+                visibleRects = layoutRects,
                 minWidth = MIN_CARD_WIDTH_PX,
                 minHeight = MIN_CARD_HEIGHT_PX
             )
@@ -977,6 +1113,15 @@ private class BlockingOverlayController(
                 lastSignature = null
             }
             BlockingOverlayStateStore.setVisible(pieces.isNotEmpty() && allPiecesAttached)
+        } else {
+            blockingViews.forEachIndexed { index, view ->
+                val piece = pieces.getOrNull(index) ?: return@forEachIndexed
+                (view as? OneHandedTouchOverlayContainer)?.updateTransform(
+                    windowLeft = piece.rect.left,
+                    windowTop = piece.rect.top,
+                    displayTransform = piece.target.displayTransform
+                )
+            }
         }
 
         when (graceStatus) {
@@ -1033,7 +1178,7 @@ private class BlockingOverlayController(
         if (piece.showControls && piece.rect.width >= MIN_CARD_WIDTH_PX &&
             piece.rect.height >= MIN_CARD_HEIGHT_PX
         ) {
-            return LayoutInflater.from(service).inflate(R.layout.overlay_active, null).apply {
+            val contentView = LayoutInflater.from(service).inflate(R.layout.overlay_active, null).apply {
                 contentDescription = service.getString(R.string.blocking_overlay_content_description)
                 contentControllers += ActiveOverlayContentController(
                     context = service,
@@ -1044,6 +1189,20 @@ private class BlockingOverlayController(
                     onClose = onClose,
                     onOpenBrickMode = onOpenBrickMode,
                     graceControls = graceStatus.controlsFor(piece.target.reason)
+                )
+            }
+            return OneHandedTouchOverlayContainer(
+                context = service,
+                windowLeft = piece.rect.left,
+                windowTop = piece.rect.top,
+                displayTransform = piece.target.displayTransform
+            ).apply {
+                addView(
+                    contentView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
                 )
             }
         }
@@ -1185,5 +1344,56 @@ internal class FacebookHomeMemory {
 
     fun clear() {
         windowId = null
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class OneHandedTouchOverlayContainer(
+    context: Context,
+    private var windowLeft: Int,
+    private var windowTop: Int,
+    private var displayTransform: WindowDisplayTransform
+) : FrameLayout(context) {
+    private var activeGestureRemap = OneHandedTouchRemap.IDENTITY
+    private val touchMatrix = Matrix()
+
+    fun updateTransform(
+        windowLeft: Int,
+        windowTop: Int,
+        displayTransform: WindowDisplayTransform
+    ) {
+        this.windowLeft = windowLeft
+        this.windowTop = windowTop
+        this.displayTransform = displayTransform
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            activeGestureRemap = OneHandedTouchOffsetPolicy.resolveRemap(
+                eventX = ev.x,
+                eventY = ev.y,
+                rawX = ev.rawX,
+                rawY = ev.rawY,
+                windowLeft = windowLeft,
+                windowTop = windowTop,
+                transform = displayTransform
+            )
+        }
+        val remap = activeGestureRemap
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            activeGestureRemap = OneHandedTouchRemap.IDENTITY
+        }
+        if (remap.isIdentity) {
+            return super.dispatchTouchEvent(ev)
+        }
+        touchMatrix.setScale(remap.scaleX, remap.scaleY)
+        touchMatrix.postTranslate(remap.translateX, remap.translateY)
+        val adjusted = MotionEvent.obtain(ev)
+        return try {
+            adjusted.transform(touchMatrix)
+            super.dispatchTouchEvent(adjusted)
+        } finally {
+            adjusted.recycle()
+        }
     }
 }

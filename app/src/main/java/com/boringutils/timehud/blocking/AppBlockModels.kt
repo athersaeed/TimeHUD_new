@@ -1,5 +1,8 @@
 package com.boringutils.timehud.blocking
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
 internal const val YOUTUBE_PACKAGE = "com.google.android.youtube"
 internal const val INSTAGRAM_PACKAGE = "com.instagram.android"
 internal const val FACEBOOK_PACKAGE = "com.facebook.katana"
@@ -312,6 +315,13 @@ internal data class ScreenRect(
         return intersection.takeIf { it.area > 0L }
     }
 
+    fun contains(other: ScreenRect): Boolean =
+        other.area > 0L &&
+            left <= other.left &&
+            top <= other.top &&
+            right >= other.right &&
+            bottom >= other.bottom
+
     fun subtract(other: ScreenRect): List<ScreenRect> {
         val overlap = intersection(other) ?: return listOf(this)
         return buildList {
@@ -359,10 +369,20 @@ internal object BlockingOccluderPolicy {
         targetBounds: ScreenRect,
         occluderBounds: ScreenRect,
         isVolumePanel: Boolean = false,
+        isUnmappedBackgroundFrame: Boolean = false,
     ): Boolean {
         // Volume-window bounds can include transparent space around the slider;
         // subtracting them unnecessarily resizes the blocking check-in.
         if (isVolumePanel) return false
+        // Samsung One-Handed Mode places an unmapped full-screen background window above apps
+        // whose bounding box wraps the shrunk target; on API < 33 without getRegionInScreen
+        // (or if region extraction falls back), do not let that outer frame erase the target.
+        if (isUnmappedBackgroundFrame &&
+            occluderBounds.contains(targetBounds) &&
+            targetBounds.area < occluderBounds.area
+        ) {
+            return false
+        }
         if (targetBounds.width <= 0 || targetBounds.height <= 0) return true
 
         val isCompactFloatingBubble =
@@ -371,5 +391,405 @@ internal object BlockingOccluderPolicy {
                 occluderBounds.area <= targetBounds.area / 20L
 
         return !isCompactFloatingBubble
+    }
+}
+
+internal data class DisplayWindowSnapshot(
+    val bounds: ScreenRect,
+    val occluderRects: List<ScreenRect> = listOf(bounds),
+    val isApplication: Boolean = false,
+    val isSystem: Boolean = false,
+    val isVolumePanel: Boolean = false,
+    val isUnmappedBackgroundFrame: Boolean = false,
+    val isInPictureInPictureMode: Boolean = false
+)
+
+/**
+ * Linear display-area transform between logical accessibility node coordinates and
+ * physical screen coordinates (for example during Samsung or stock One-Handed Mode).
+ */
+internal data class WindowDisplayTransform(
+    val scaleX: Double = 1.0,
+    val scaleY: Double = 1.0,
+    val offsetX: Double = 0.0,
+    val offsetY: Double = 0.0,
+    val clipBounds: ScreenRect? = null
+) {
+    val isIdentity: Boolean
+        get() = abs(scaleX - 1.0) < 1e-6 &&
+            abs(scaleY - 1.0) < 1e-6 &&
+            abs(offsetX) < 1e-6 &&
+            abs(offsetY) < 1e-6
+
+    fun toScreenRect(rect: ScreenRect): ScreenRect? {
+        if (rect.area <= 0L) return null
+        val mapped = if (isIdentity) {
+            rect
+        } else {
+            ScreenRect(
+                left = (offsetX + rect.left * scaleX).roundToInt(),
+                top = (offsetY + rect.top * scaleY).roundToInt(),
+                right = (offsetX + rect.right * scaleX).roundToInt(),
+                bottom = (offsetY + rect.bottom * scaleY).roundToInt()
+            )
+        }
+        return if (clipBounds != null) {
+            mapped.intersection(clipBounds)
+        } else {
+            mapped.takeIf { it.area > 0L }
+        }
+    }
+
+    /**
+     * Inverse-maps physical screen coordinates back into logical display coordinates for
+     * WindowManager overlays that inherit the display area's One-Handed matrix.
+     */
+    fun toWindowManagerRect(rect: ScreenRect): ScreenRect? {
+        if (rect.area <= 0L || scaleX <= 0.0 || scaleY <= 0.0) return null
+        val source = if (clipBounds != null) {
+            rect.intersection(clipBounds) ?: return null
+        } else {
+            rect
+        }
+        if (isIdentity) return source
+        val left = ((source.left - offsetX) / scaleX).roundToInt().coerceAtLeast(0)
+        val top = ((source.top - offsetY) / scaleY).roundToInt().coerceAtLeast(0)
+        val right = ((source.right - offsetX) / scaleX).roundToInt()
+        val bottom = ((source.bottom - offsetY) / scaleY).roundToInt()
+        if (right <= left || bottom <= top) return null
+        return ScreenRect(left = left, top = top, right = right, bottom = bottom)
+    }
+
+    companion object {
+        private const val VIEWPORT_EDGE_TOLERANCE_PX = 4
+        private const val MIN_ONE_HAND_SCALE = 0.45
+        private const val MAX_ONE_HAND_SCALE = 0.98
+        private const val MAX_SCALE_ASPECT_DELTA = 0.05
+
+        val IDENTITY = WindowDisplayTransform()
+
+        fun detect(
+            rootBounds: ScreenRect?,
+            windowBounds: ScreenRect
+        ): WindowDisplayTransform {
+            if (windowBounds.area <= 0L ||
+                rootBounds == null ||
+                rootBounds.area <= 0L ||
+                rootBounds == windowBounds ||
+                windowBounds.contains(rootBounds)
+            ) {
+                return IDENTITY
+            }
+            val scaleX = windowBounds.width.toDouble() / rootBounds.width.toDouble()
+            val scaleY = windowBounds.height.toDouble() / rootBounds.height.toDouble()
+            if (scaleX < MAX_ONE_HAND_SCALE && scaleY < MAX_ONE_HAND_SCALE && abs(scaleX - scaleY) <= MAX_SCALE_ASPECT_DELTA) {
+                return WindowDisplayTransform(
+                    scaleX = scaleX,
+                    scaleY = scaleY,
+                    offsetX = windowBounds.left.toDouble() - rootBounds.left.toDouble() * scaleX,
+                    offsetY = windowBounds.top.toDouble() - rootBounds.top.toDouble() * scaleY,
+                    clipBounds = windowBounds
+                )
+            }
+            if (rootBounds.width == windowBounds.width &&
+                windowBounds.top > rootBounds.top &&
+                windowBounds.bottom == rootBounds.bottom
+            ) {
+                return WindowDisplayTransform(
+                    scaleX = 1.0,
+                    scaleY = 1.0,
+                    offsetX = 0.0,
+                    offsetY = (windowBounds.top - rootBounds.top).toDouble(),
+                    clipBounds = windowBounds
+                )
+            }
+            return IDENTITY
+        }
+
+        fun detectDisplayTransform(
+            displayBounds: ScreenRect,
+            windows: List<DisplayWindowSnapshot>
+        ): WindowDisplayTransform {
+            if (displayBounds.area <= 0L) return IDENTITY
+            val backgroundFrame = windows.firstOrNull {
+                it.isUnmappedBackgroundFrame &&
+                    it.bounds.width >= displayBounds.width - VIEWPORT_EDGE_TOLERANCE_PX &&
+                    it.bounds.height >= displayBounds.height - VIEWPORT_EDGE_TOLERANCE_PX
+            } ?: return IDENTITY
+
+            if (backgroundFrame.occluderRects.size >= 2) {
+                val hole = VisibleRegionCalculator
+                    .calculate(backgroundFrame.bounds, backgroundFrame.occluderRects)
+                    .maxByOrNull { it.area }
+                if (hole != null && isUniformlyScaledViewport(hole, displayBounds)) {
+                    val refinedApp = windows.firstOrNull { window ->
+                        window.isApplication &&
+                            !window.isInPictureInPictureMode &&
+                            edgesWithinTolerance(window.bounds, hole)
+                    }?.bounds
+                    val refinedBar = if (refinedApp == null) {
+                        windows.firstOrNull { window ->
+                            window.isSystem &&
+                                !window.isVolumePanel &&
+                                !window.isUnmappedBackgroundFrame &&
+                                window.bounds.height < window.bounds.width &&
+                                abs(window.bounds.left - hole.left) <= VIEWPORT_EDGE_TOLERANCE_PX &&
+                                abs(window.bounds.top - hole.top) <= VIEWPORT_EDGE_TOLERANCE_PX &&
+                                abs(window.bounds.right - hole.right) <= VIEWPORT_EDGE_TOLERANCE_PX
+                        }?.let { bar ->
+                            val scale = bar.bounds.width.toDouble() / displayBounds.width.toDouble()
+                            ScreenRect(
+                                left = bar.bounds.left,
+                                top = bar.bounds.top,
+                                right = bar.bounds.right,
+                                bottom = bar.bounds.top + (displayBounds.height * scale).roundToInt()
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    return fromScaledViewport(displayBounds, refinedApp ?: refinedBar ?: hole)
+                }
+            }
+
+            val fallbackApp = windows
+                .filter {
+                    it.isApplication &&
+                        !it.isInPictureInPictureMode &&
+                        isUniformlyScaledViewport(it.bounds, displayBounds)
+                }
+                .maxByOrNull { it.bounds.area }
+            if (fallbackApp != null) {
+                return fromScaledViewport(displayBounds, fallbackApp.bounds)
+            }
+
+            val fallbackBar = windows.firstOrNull { window ->
+                window.isSystem &&
+                    !window.isVolumePanel &&
+                    !window.isUnmappedBackgroundFrame &&
+                    window.bounds.height in 1..(displayBounds.height / 5) &&
+                    window.bounds.height < window.bounds.width &&
+                    (window.bounds.width.toDouble() / displayBounds.width.toDouble()) in MIN_ONE_HAND_SCALE..MAX_ONE_HAND_SCALE
+            }
+            if (fallbackBar != null) {
+                val scale = fallbackBar.bounds.width.toDouble() / displayBounds.width.toDouble()
+                val viewport = ScreenRect(
+                    left = fallbackBar.bounds.left,
+                    top = fallbackBar.bounds.top,
+                    right = fallbackBar.bounds.right,
+                    bottom = fallbackBar.bounds.top + (displayBounds.height * scale).roundToInt()
+                )
+                return fromScaledViewport(displayBounds, viewport)
+            }
+            return IDENTITY
+        }
+
+        fun detectForWindow(
+            displayBounds: ScreenRect,
+            rootBoundsInWindow: ScreenRect?,
+            rootBoundsInScreen: ScreenRect?,
+            windowBounds: ScreenRect
+        ): WindowDisplayTransform {
+            val fromScreenNodes = detect(rootBoundsInScreen, windowBounds)
+            if (!fromScreenNodes.isIdentity) return fromScreenNodes
+
+            if (displayBounds.area > 0L &&
+                rootBoundsInWindow != null &&
+                rootBoundsInWindow.area > 0L &&
+                windowBounds.area > 0L
+            ) {
+                if (rootBoundsInWindow.width >= displayBounds.width - VIEWPORT_EDGE_TOLERANCE_PX &&
+                    rootBoundsInWindow.height >= displayBounds.height - VIEWPORT_EDGE_TOLERANCE_PX &&
+                    isUniformlyScaledViewport(windowBounds, displayBounds)
+                ) {
+                    return fromScaledViewport(displayBounds, windowBounds)
+                }
+                if (rootBoundsInWindow.width == windowBounds.width &&
+                    rootBoundsInWindow.height > windowBounds.height &&
+                    windowBounds.top > displayBounds.top &&
+                    windowBounds.bottom == displayBounds.bottom
+                ) {
+                    return WindowDisplayTransform(
+                        scaleX = 1.0,
+                        scaleY = 1.0,
+                        offsetX = 0.0,
+                        offsetY = (windowBounds.top - displayBounds.top).toDouble(),
+                        clipBounds = windowBounds
+                    )
+                }
+            }
+            return IDENTITY
+        }
+
+        private fun isUniformlyScaledViewport(
+            viewport: ScreenRect,
+            displayBounds: ScreenRect
+        ): Boolean {
+            if (displayBounds.area <= 0L || viewport.area <= 0L) return false
+            val scaleX = viewport.width.toDouble() / displayBounds.width.toDouble()
+            val scaleY = viewport.height.toDouble() / displayBounds.height.toDouble()
+            return scaleX in MIN_ONE_HAND_SCALE..MAX_ONE_HAND_SCALE &&
+                scaleY in MIN_ONE_HAND_SCALE..MAX_ONE_HAND_SCALE &&
+                abs(scaleX - scaleY) <= MAX_SCALE_ASPECT_DELTA
+        }
+
+        private fun fromScaledViewport(
+            displayBounds: ScreenRect,
+            viewport: ScreenRect
+        ): WindowDisplayTransform {
+            val scaleX = viewport.width.toDouble() / displayBounds.width.toDouble()
+            val scaleY = viewport.height.toDouble() / displayBounds.height.toDouble()
+            return WindowDisplayTransform(
+                scaleX = scaleX,
+                scaleY = scaleY,
+                offsetX = viewport.left.toDouble() - displayBounds.left.toDouble() * scaleX,
+                offsetY = viewport.top.toDouble() - displayBounds.top.toDouble() * scaleY,
+                clipBounds = viewport
+            )
+        }
+
+        private fun edgesWithinTolerance(
+            candidate: ScreenRect,
+            hole: ScreenRect
+        ): Boolean =
+            abs(candidate.left - hole.left) <= VIEWPORT_EDGE_TOLERANCE_PX &&
+                abs(candidate.top - hole.top) <= VIEWPORT_EDGE_TOLERANCE_PX &&
+                abs(candidate.right - hole.right) <= VIEWPORT_EDGE_TOLERANCE_PX &&
+                abs(candidate.bottom - hole.bottom) <= VIEWPORT_EDGE_TOLERANCE_PX
+    }
+}
+
+internal object WindowCoordinateMapper {
+    fun mapToWindow(
+        rect: ScreenRect,
+        rootBounds: ScreenRect?,
+        windowBounds: ScreenRect
+    ): ScreenRect? {
+        if (windowBounds.area <= 0L) return null
+        val mapped = WindowDisplayTransform.detect(rootBounds, windowBounds)
+            .toScreenRect(rect) ?: return null
+        return mapped.intersection(windowBounds)
+    }
+}
+
+internal data class OneHandedTouchRemap(
+    val scaleX: Float,
+    val scaleY: Float,
+    val translateX: Float,
+    val translateY: Float
+) {
+    val isIdentity: Boolean
+        get() = abs(scaleX - 1f) < 1e-4f &&
+            abs(scaleY - 1f) < 1e-4f &&
+            abs(translateX) < 1e-3f &&
+            abs(translateY) < 1e-3f
+
+    fun mapPoint(x: Float, y: Float): Pair<Float, Float> =
+        (x * scaleX + translateX) to (y * scaleY + translateY)
+
+    companion object {
+        val IDENTITY = OneHandedTouchRemap(1f, 1f, 0f, 0f)
+    }
+}
+
+internal object OneHandedTouchOffsetPolicy {
+    private const val TOLERANCE_PX = 6f
+
+    /**
+     * Detects when an OEM One-Handed input path delivers unscaled or unshifted coordinates
+     * to a TYPE_ACCESSIBILITY_OVERLAY whose SurfaceFlinger layer is transformed by [transform],
+     * returning the affine [OneHandedTouchRemap] that maps incoming MotionEvent coordinates
+     * into rendered view-local coordinates (for both taps and 1:1 dragging/scrolling).
+     * Returns [OneHandedTouchRemap.IDENTITY] when InputDispatcher already maps touches properly.
+     */
+    fun resolveRemap(
+        eventX: Float,
+        eventY: Float,
+        rawX: Float,
+        rawY: Float,
+        windowLeft: Int,
+        windowTop: Int,
+        transform: WindowDisplayTransform
+    ): OneHandedTouchRemap {
+        if (transform.isIdentity || transform.scaleX <= 0.0 || transform.scaleY <= 0.0) {
+            return OneHandedTouchRemap.IDENTITY
+        }
+
+        val leftF = windowLeft.toFloat()
+        val topF = windowTop.toFloat()
+        val invScaleX = (1.0 / transform.scaleX).toFloat()
+        val invScaleY = (1.0 / transform.scaleY).toFloat()
+        val logicalRawX = ((rawX - transform.offsetX) / transform.scaleX).toFloat()
+        val logicalRawY = ((rawY - transform.offsetY) / transform.scaleY).toFloat()
+        val expectedViewX = logicalRawX - leftF
+        val expectedViewY = logicalRawY - topF
+
+        val errProper = abs(eventX - expectedViewX) + abs(eventY - expectedViewY)
+        if (errProper <= TOLERANCE_PX) return OneHandedTouchRemap.IDENTITY
+
+        val errUnscaledPassthrough = abs(eventX - (rawX - leftF)) + abs(eventY - (rawY - topF))
+        val errRawPassthrough = abs(eventX - rawX) + abs(eventY - rawY)
+        val errScaledUnshifted = if (windowLeft != 0 || windowTop != 0) {
+            abs(eventX - logicalRawX) + abs(eventY - logicalRawY)
+        } else {
+            Float.MAX_VALUE
+        }
+
+        val unscaledRemap = OneHandedTouchRemap(
+            scaleX = invScaleX,
+            scaleY = invScaleY,
+            translateX = ((windowLeft - transform.offsetX) / transform.scaleX - windowLeft).toFloat(),
+            translateY = ((windowTop - transform.offsetY) / transform.scaleY - windowTop).toFloat()
+        )
+        val rawRemap = OneHandedTouchRemap(
+            scaleX = invScaleX,
+            scaleY = invScaleY,
+            translateX = (-transform.offsetX / transform.scaleX - windowLeft).toFloat(),
+            translateY = (-transform.offsetY / transform.scaleY - windowTop).toFloat()
+        )
+        val scaledUnshiftedRemap = OneHandedTouchRemap(
+            scaleX = 1f,
+            scaleY = 1f,
+            translateX = -leftF,
+            translateY = -topF
+        )
+
+        val candidates = listOf(
+            errUnscaledPassthrough to unscaledRemap,
+            errRawPassthrough to rawRemap,
+            errScaledUnshifted to scaledUnshiftedRemap
+        )
+        val (bestErr, bestRemap) = candidates.minBy { it.first }
+        return if (bestErr <= TOLERANCE_PX && bestErr < errProper) {
+            bestRemap
+        } else {
+            OneHandedTouchRemap.IDENTITY
+        }
+    }
+}
+
+internal object WindowGeometryPolicy {
+    private const val COMPACT_WINDOW_RATIO = 0.85f
+
+    fun isCompactWindow(
+        windowBounds: ScreenRect,
+        rootBounds: ScreenRect?,
+        displayWidth: Int,
+        displayHeight: Int,
+        isInPictureInPictureMode: Boolean = false
+    ): Boolean {
+        if (isInPictureInPictureMode) return true
+        if (displayWidth <= 0 || displayHeight <= 0) return false
+        val effectiveBounds = if (
+            rootBounds != null &&
+            rootBounds.width > windowBounds.width &&
+            rootBounds.height > windowBounds.height
+        ) {
+            rootBounds
+        } else {
+            windowBounds
+        }
+        return effectiveBounds.width < displayWidth * COMPACT_WINDOW_RATIO &&
+            effectiveBounds.height < displayHeight * COMPACT_WINDOW_RATIO
     }
 }

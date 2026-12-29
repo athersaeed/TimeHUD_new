@@ -2,6 +2,7 @@ package com.boringutils.timehud.blocking
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1121,6 +1122,453 @@ class AppBlockingTest {
                 }
             )
         )
+    }
+
+    @Test
+    fun one_handed_hollow_background_region_does_not_occlude_shrunk_app() {
+        val target = ScreenRect(28, 190, 778, 1_815)
+        val oneHandBorderStrips = listOf(
+            ScreenRect(0, 0, 1_080, 189),
+            ScreenRect(0, 190, 27, 1_815),
+            ScreenRect(779, 190, 1_080, 1_815),
+            ScreenRect(0, 1_816, 1_080, 2_340)
+        )
+        val scaledStatusBar = ScreenRect(28, 190, 778, 254)
+
+        val visible = VisibleRegionCalculator.calculate(
+            target = target,
+            occluders = oneHandBorderStrips + scaledStatusBar
+        )
+
+        assertEquals(listOf(ScreenRect(28, 254, 778, 1_815)), visible)
+    }
+
+    @Test
+    fun unmapped_one_handed_background_frame_is_ignored_without_hiding_regular_windows() {
+        val shrunkTarget = ScreenRect(28, 190, 778, 1_815)
+        val fullScreenFrame = ScreenRect(0, 0, 1_080, 2_340)
+
+        assertFalse(
+            BlockingOccluderPolicy.shouldPreserve(
+                targetBounds = shrunkTarget,
+                occluderBounds = fullScreenFrame,
+                isUnmappedBackgroundFrame = true
+            )
+        )
+        assertTrue(
+            BlockingOccluderPolicy.shouldPreserve(
+                targetBounds = shrunkTarget,
+                occluderBounds = fullScreenFrame,
+                isUnmappedBackgroundFrame = false
+            )
+        )
+        assertTrue(
+            BlockingOccluderPolicy.shouldPreserve(
+                targetBounds = fullScreenFrame,
+                occluderBounds = fullScreenFrame,
+                isUnmappedBackgroundFrame = true
+            )
+        )
+    }
+
+    @Test
+    fun coordinate_mapper_scales_partial_section_bounds_for_one_handed_modes() {
+        val root = ScreenRect(0, 0, 1_080, 2_340)
+        val leftWindow = ScreenRect(28, 190, 778, 1_815)
+        val rightWindow = ScreenRect(302, 190, 1_052, 1_815)
+
+        val instagramHome = ScreenRect(0, 0, 1_080, 2_140)
+        val facebookHome = ScreenRect(0, 216, 1_080, 2_140)
+        val browserWebView = ScreenRect(0, 240, 1_080, 2_298)
+
+        assertEquals(
+            ScreenRect(28, 190, 778, 1_676),
+            WindowCoordinateMapper.mapToWindow(instagramHome, root, leftWindow)
+        )
+        assertEquals(
+            ScreenRect(302, 190, 1_052, 1_676),
+            WindowCoordinateMapper.mapToWindow(instagramHome, root, rightWindow)
+        )
+        assertEquals(
+            ScreenRect(28, 340, 778, 1_676),
+            WindowCoordinateMapper.mapToWindow(facebookHome, root, leftWindow)
+        )
+        assertEquals(
+            ScreenRect(302, 357, 1_052, 1_786),
+            WindowCoordinateMapper.mapToWindow(browserWebView, root, rightWindow)
+        )
+
+        // Normal full-screen and decor-inset root remain unstretched.
+        val decorRoot = ScreenRect(0, 92, 1_080, 2_298)
+        assertEquals(
+            ScreenRect(0, 0, 1_080, 2_140),
+            WindowCoordinateMapper.mapToWindow(instagramHome, decorRoot, root)
+        )
+        assertEquals(
+            ScreenRect(0, 216, 1_080, 2_140),
+            WindowCoordinateMapper.mapToWindow(facebookHome, root, root)
+        )
+
+        // Stock Android vertical-shift One-Handed Mode shifts vertically and clips at bottom.
+        val shiftedWindow = ScreenRect(0, 936, 1_080, 2_340)
+        assertEquals(
+            ScreenRect(0, 1_152, 1_080, 2_340),
+            WindowCoordinateMapper.mapToWindow(facebookHome, root, shiftedWindow)
+        )
+        assertNull(WindowCoordinateMapper.mapToWindow(instagramHome, root, ScreenRect(0, 0, 0, 0)))
+    }
+
+    @Test
+    fun full_screen_app_in_one_handed_mode_is_not_classified_as_compact_pip() {
+        val fullScreenRoot = ScreenRect(0, 0, 1_080, 2_340)
+        val shrunkWindow = ScreenRect(28, 190, 778, 1_815)
+
+        assertFalse(
+            WindowGeometryPolicy.isCompactWindow(
+                windowBounds = shrunkWindow,
+                rootBounds = fullScreenRoot,
+                displayWidth = 1_080,
+                displayHeight = 2_340,
+                isInPictureInPictureMode = false
+            )
+        )
+        assertTrue(
+            WindowGeometryPolicy.isCompactWindow(
+                windowBounds = shrunkWindow,
+                rootBounds = fullScreenRoot,
+                displayWidth = 1_080,
+                displayHeight = 2_340,
+                isInPictureInPictureMode = true
+            )
+        )
+        val popupWindow = ScreenRect(190, 400, 890, 1_500) // 700x1100
+        assertTrue(
+            WindowGeometryPolicy.isCompactWindow(
+                windowBounds = popupWindow,
+                rootBounds = popupWindow,
+                displayWidth = 1_080,
+                displayHeight = 2_340,
+                isInPictureInPictureMode = false
+            )
+        )
+        val oneHandedPopup = ScreenRect(160, 468, 646, 1_232) // 486x764
+        assertTrue(
+            WindowGeometryPolicy.isCompactWindow(
+                windowBounds = oneHandedPopup,
+                rootBounds = popupWindow,
+                displayWidth = 1_080,
+                displayHeight = 2_340,
+                isInPictureInPictureMode = false
+            )
+        )
+    }
+
+    @Test
+    fun display_transform_inverse_maps_one_handed_overlay_rects_to_logical_window_coords() {
+        val fullDisplay = ScreenRect(0, 0, 1_080, 2_340)
+
+        val samsungLeftScaledWindow = ScreenRect(28, 140, 870, 1_964) // ~0.7795 scale
+        val samsungLeftTransform = WindowDisplayTransform.detect(
+            rootBounds = fullDisplay,
+            windowBounds = samsungLeftScaledWindow
+        )
+        assertFalse(samsungLeftTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            samsungLeftTransform.toWindowManagerRect(ScreenRect(28, 212, 870, 1_964))
+        )
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_140),
+            samsungLeftTransform.toWindowManagerRect(ScreenRect(28, 212, 870, 1_808))
+        )
+
+        val samsungRightScaledWindow = ScreenRect(302, 190, 1_052, 1_815) // ~0.6944 scale
+        val samsungRightTransform = WindowDisplayTransform.detect(
+            rootBounds = fullDisplay,
+            windowBounds = samsungRightScaledWindow
+        )
+        assertFalse(samsungRightTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            samsungRightTransform.toWindowManagerRect(ScreenRect(302, 254, 1_052, 1_815))
+        )
+
+        val identityTransform = WindowDisplayTransform.detect(
+            rootBounds = fullDisplay,
+            windowBounds = fullDisplay
+        )
+        assertTrue(identityTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            identityTransform.toWindowManagerRect(ScreenRect(0, 92, 1_080, 2_340))
+        )
+
+        val stockVerticalShiftWindow = ScreenRect(0, 936, 1_080, 2_340)
+        val stockShiftTransform = WindowDisplayTransform.detect(
+            rootBounds = fullDisplay,
+            windowBounds = stockVerticalShiftWindow
+        )
+        assertFalse(stockShiftTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 0, 1_080, 1_404),
+            stockShiftTransform.toWindowManagerRect(stockVerticalShiftWindow)
+        )
+    }
+
+    @Test
+    fun display_transform_detects_samsung_one_handed_mode_when_node_bounds_are_already_transformed() {
+        val fullDisplay = ScreenRect(0, 0, 1_080, 2_340)
+        val oneHandBgStrips = listOf(
+            ScreenRect(0, 0, 1_080, 139),
+            ScreenRect(0, 140, 27, 1_964),
+            ScreenRect(871, 140, 1_080, 1_964),
+            ScreenRect(0, 1_965, 1_080, 2_340)
+        )
+        val oneHandBgSnapshot = DisplayWindowSnapshot(
+            bounds = fullDisplay,
+            occluderRects = oneHandBgStrips,
+            isUnmappedBackgroundFrame = true
+        )
+        val scaledStatusBar = DisplayWindowSnapshot(
+            bounds = ScreenRect(28, 140, 870, 212),
+            isSystem = true
+        )
+        val scaledCalculator = DisplayWindowSnapshot(
+            bounds = ScreenRect(28, 140, 870, 1_964),
+            isApplication = true
+        )
+
+        val liveTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplay,
+            windows = listOf(oneHandBgSnapshot, scaledStatusBar, scaledCalculator)
+        )
+        assertFalse(liveTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            liveTransform.toWindowManagerRect(ScreenRect(28, 212, 870, 1_964))
+        )
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_140),
+            liveTransform.toWindowManagerRect(ScreenRect(28, 212, 870, 1_808))
+        )
+
+        val scaledPopup = DisplayWindowSnapshot(
+            bounds = ScreenRect(184, 530, 730, 1_309),
+            isApplication = true
+        )
+        val popupOneHandTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplay,
+            windows = listOf(oneHandBgSnapshot, scaledStatusBar, scaledPopup)
+        )
+        assertFalse(popupOneHandTransform.isIdentity)
+        val logicalPopup = popupOneHandTransform.toWindowManagerRect(scaledPopup.bounds)
+        org.junit.Assert.assertNotNull(logicalPopup)
+        assertTrue(logicalPopup!!.left in 199..201)
+        assertTrue(logicalPopup.top in 499..501)
+        assertTrue(logicalPopup.right in 899..901)
+        assertTrue(logicalPopup.bottom in 1_499..1_501)
+
+        val api32FallbackTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplay,
+            windows = listOf(
+                DisplayWindowSnapshot(bounds = fullDisplay, isUnmappedBackgroundFrame = true),
+                DisplayWindowSnapshot(bounds = ScreenRect(302, 190, 1_052, 1_815), isApplication = true)
+            )
+        )
+        assertFalse(api32FallbackTransform.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            api32FallbackTransform.toWindowManagerRect(ScreenRect(302, 254, 1_052, 1_815))
+        )
+
+        val normalPopupBounds = ScreenRect(200, 500, 900, 1_500)
+        assertTrue(
+            WindowDisplayTransform.detectDisplayTransform(
+                displayBounds = fullDisplay,
+                windows = listOf(
+                    DisplayWindowSnapshot(bounds = ScreenRect(0, 0, 1_080, 92), isSystem = true),
+                    DisplayWindowSnapshot(bounds = normalPopupBounds, isApplication = true)
+                )
+            ).isIdentity
+        )
+        assertTrue(
+            WindowDisplayTransform.detectForWindow(
+                displayBounds = fullDisplay,
+                rootBoundsInWindow = ScreenRect(0, 0, 700, 1_000),
+                rootBoundsInScreen = normalPopupBounds,
+                windowBounds = normalPopupBounds
+            ).isIdentity
+        )
+
+        val splitBottomBounds = ScreenRect(0, 1_170, 1_080, 2_340)
+        assertTrue(
+            WindowDisplayTransform.detectDisplayTransform(
+                displayBounds = fullDisplay,
+                windows = listOf(
+                    DisplayWindowSnapshot(bounds = ScreenRect(0, 0, 1_080, 92), isSystem = true),
+                    DisplayWindowSnapshot(bounds = splitBottomBounds, isApplication = true)
+                )
+            ).isIdentity
+        )
+        assertTrue(
+            WindowDisplayTransform.detectForWindow(
+                displayBounds = fullDisplay,
+                rootBoundsInWindow = ScreenRect(0, 0, 1_080, 1_170),
+                rootBoundsInScreen = splitBottomBounds,
+                windowBounds = splitBottomBounds
+            ).isIdentity
+        )
+
+        val scaledAppWindow = ScreenRect(28, 140, 870, 1_964)
+        assertTrue(WindowDisplayTransform.detect(scaledAppWindow, scaledAppWindow).isIdentity)
+        val scaledForWindow = WindowDisplayTransform.detectForWindow(
+            displayBounds = fullDisplay,
+            rootBoundsInWindow = fullDisplay,
+            rootBoundsInScreen = scaledAppWindow,
+            windowBounds = scaledAppWindow
+        )
+        assertFalse(scaledForWindow.isIdentity)
+        assertEquals(
+            ScreenRect(0, 92, 1_080, 2_340),
+            scaledForWindow.toWindowManagerRect(ScreenRect(28, 212, 870, 1_964))
+        )
+
+        val stockVerticalWindow = ScreenRect(0, 936, 1_080, 2_340)
+        assertTrue(WindowDisplayTransform.detect(stockVerticalWindow, stockVerticalWindow).isIdentity)
+        val stockForWindow = WindowDisplayTransform.detectForWindow(
+            displayBounds = fullDisplay,
+            rootBoundsInWindow = fullDisplay,
+            rootBoundsInScreen = stockVerticalWindow,
+            windowBounds = stockVerticalWindow
+        )
+        assertFalse(stockForWindow.isIdentity)
+        assertEquals(
+            ScreenRect(0, 0, 1_080, 1_404),
+            stockForWindow.toWindowManagerRect(stockVerticalWindow)
+        )
+    }
+
+    @Test
+    fun one_handed_touch_offset_policy_compensates_only_shifted_window_events() {
+        val fullDisplay = ScreenRect(0, 0, 1_080, 2_340)
+        val rightViewport = ScreenRect(210, 140, 1_052, 1_964)
+        val rightTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplay,
+            windows = listOf(
+                DisplayWindowSnapshot(bounds = fullDisplay, isUnmappedBackgroundFrame = true),
+                DisplayWindowSnapshot(bounds = rightViewport, isApplication = true)
+            )
+        )
+        assertFalse(rightTransform.isIdentity)
+
+        val leftViewport = ScreenRect(28, 140, 870, 1_964)
+        val leftTransform = WindowDisplayTransform.detectDisplayTransform(
+            displayBounds = fullDisplay,
+            windows = listOf(
+                DisplayWindowSnapshot(bounds = fullDisplay, isUnmappedBackgroundFrame = true),
+                DisplayWindowSnapshot(bounds = leftViewport, isApplication = true)
+            )
+        )
+        assertFalse(leftTransform.isIdentity)
+
+        val rightUnscaledRemap = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 877f,
+            eventY = 241f,
+            rawX = 877f,
+            rawY = 333f,
+            windowLeft = 0,
+            windowTop = 92,
+            transform = rightTransform
+        )
+        assertFalse(rightUnscaledRemap.isIdentity)
+        val (rightCloseX, rightCloseY) = rightUnscaledRemap.mapPoint(877f, 241f)
+        assertEquals(855.5f, rightCloseX, 1.0f)
+        assertEquals(155.6f, rightCloseY, 1.0f)
+        val (rightPadX, rightPadY) = rightUnscaledRemap.mapPoint(877f, 133f)
+        assertEquals(855.5f, rightPadX, 1.0f)
+        assertEquals(17.0f, rightPadY, 1.0f)
+
+        val leftUnscaledRemap = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 694f,
+            eventY = 243f,
+            rawX = 694f,
+            rawY = 335f,
+            windowLeft = 0,
+            windowTop = 92,
+            transform = leftTransform
+        )
+        assertFalse(leftUnscaledRemap.isIdentity)
+        val (leftCloseX, leftCloseY) = leftUnscaledRemap.mapPoint(694f, 243f)
+        assertEquals(854.3f, leftCloseX, 1.0f)
+        assertEquals(158.2f, leftCloseY, 1.0f)
+
+        val immersiveRemap = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 694f,
+            eventY = 335f,
+            rawX = 694f,
+            rawY = 335f,
+            windowLeft = 0,
+            windowTop = 0,
+            transform = leftTransform
+        )
+        assertFalse(immersiveRemap.isIdentity)
+        val (immX, immY) = immersiveRemap.mapPoint(694f, 335f)
+        assertEquals(854.3f, immX, 1.0f)
+        assertEquals(250.2f, immY, 1.0f)
+
+        val popupRemap = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 243.89f,
+            eventY = 146.67f,
+            rawX = 443.89f,
+            rawY = 646.67f,
+            windowLeft = 200,
+            windowTop = 500,
+            transform = rightTransform
+        )
+        assertFalse(popupRemap.isIdentity)
+        val (popX, popY) = popupRemap.mapPoint(243.89f, 146.67f)
+        assertEquals(100f, popX, 1.0f)
+        assertEquals(150f, popY, 1.0f)
+
+        val properlyTransformed = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 855.5f,
+            eventY = 155.6f,
+            rawX = 877f,
+            rawY = 333f,
+            windowLeft = 0,
+            windowTop = 92,
+            transform = rightTransform
+        )
+        assertTrue(properlyTransformed.isIdentity)
+
+        val scaledUnshifted = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 855.5f,
+            eventY = 247.6f,
+            rawX = 877f,
+            rawY = 333f,
+            windowLeft = 0,
+            windowTop = 92,
+            transform = rightTransform
+        )
+        assertFalse(scaledUnshifted.isIdentity)
+        assertEquals(1f, scaledUnshifted.scaleX, 1e-4f)
+        assertEquals(1f, scaledUnshifted.scaleY, 1e-4f)
+        assertEquals(0f, scaledUnshifted.translateX, 0.001f)
+        assertEquals(-92f, scaledUnshifted.translateY, 0.001f)
+        val (unshiftedX, unshiftedY) = scaledUnshifted.mapPoint(855.5f, 247.6f)
+        assertEquals(855.5f, unshiftedX, 1.0f)
+        assertEquals(155.6f, unshiftedY, 1.0f)
+
+        val normalIdentity = OneHandedTouchOffsetPolicy.resolveRemap(
+            eventX = 855.0f,
+            eventY = 158.0f,
+            rawX = 855.0f,
+            rawY = 250.0f,
+            windowLeft = 0,
+            windowTop = 92,
+            transform = WindowDisplayTransform.IDENTITY
+        )
+        assertTrue(normalIdentity.isIdentity)
     }
 
     private fun rule(
